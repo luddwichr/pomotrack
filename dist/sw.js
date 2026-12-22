@@ -65,7 +65,9 @@ async function networkFirst(e, key) {
   try {
     const res = await fetch(e.request, REVALIDATE)
     if (res.ok) {
-      e.waitUntil(cache.then((c) => c.put(key, res.clone())))
+      // A body can only be cloned before the page reads it, so this must not wait for the cache to open
+      const copy = res.clone()
+      e.waitUntil(cache.then((c) => c.put(key, copy)))
       return res
     }
     // A server error, for example during a deploy, shows the copy that worked last time

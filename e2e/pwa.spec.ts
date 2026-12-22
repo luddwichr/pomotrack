@@ -1,4 +1,5 @@
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import type { Page } from '@playwright/test'
 import { chromium } from '@playwright/test'
 import { App } from './support/app'
@@ -66,6 +67,43 @@ test('a reload picks up a new deploy instead of a stale cached copy', async ({ p
   await context.setOffline(true)
   await page.reload()
   await expect(page.locator('meta[name="e2e-deploy"]')).toHaveCount(1)
+})
+
+test('the service worker stores a new copy even when the cache opens after the page has read the file', async () => {
+  // Runs sw.js outside the browser, because only here the test decides when the cache opens
+  const scope = 'https://example.org/app/'
+  const stored = new Map<unknown, string>()
+  const cache = Promise.withResolvers<{ put: (key: unknown, response: Response) => Promise<void> }>()
+  const listeners = new Map<string, (event: unknown) => void>()
+  runInNewContext(readFileSync('dist/sw.js', 'utf8'), {
+    self: {
+      registration: { scope },
+      addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
+    },
+    location: new URL(scope),
+    caches: { open: () => cache.promise },
+    fetch: async () => new Response('new'),
+    URL,
+    Response,
+  })
+
+  const request = { url: `${scope}app.css`, method: 'GET', mode: 'no-cors' }
+  const answers: Promise<Response>[] = []
+  const background: Promise<unknown>[] = []
+  listeners.get('fetch')?.({
+    request,
+    respondWith: (answer: Promise<Response>) => answers.push(answer),
+    waitUntil: (work: Promise<unknown>) => background.push(work),
+  })
+  expect(await (await answers[0])?.text()).toBe('new')
+
+  cache.resolve({
+    put: async (key, response) => {
+      stored.set(key, await response.text())
+    },
+  })
+  await Promise.all(background)
+  expect(stored.get(request)).toBe('new')
 })
 
 test('a server error shows the copy of the app that worked last time', async ({ page, context, baseURL }) => {
